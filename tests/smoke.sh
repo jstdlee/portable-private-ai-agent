@@ -3,7 +3,8 @@
 # verify (1) aichat answers and (2) nothing is written to the config dir.
 #
 #   ./tests/smoke.sh            # config + no-write check (needs bin/<platform>/aichat)
-#   SMOKE_FULL=1 ./tests/smoke.sh   # also run the full stack (llama-server + model)
+#   SMOKE_FULL=1 ./tests/smoke.sh   # also run the full stack (start.sh + model)
+#   SMOKE_OLLAMA_MODEL=qwen3:0.6b SMOKE_FULL=1 ./tests/smoke.sh   # … with a specific ollama tag
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -48,7 +49,10 @@ extra="$(find "$work" -mindepth 1 ! -name config.yaml | head -n 1)"
 info "smoke OK: aichat answered '$reply' and wrote no extra files"
 
 if [ "${SMOKE_FULL:-0}" = 1 ]; then
-    info "full-stack smoke (local llama-server) ..."
+    info "full-stack smoke (scripts/start.sh, whatever backend is configured) ..."
+    if [ -n "${SMOKE_OLLAMA_MODEL:-}" ]; then
+        export PORTABLE_AI_OLLAMA_MODEL="$SMOKE_OLLAMA_MODEL"
+    fi
     out="$(cd "$ROOT" && ./scripts/start.sh "Reply with one word.")"
     [ -n "$out" ] || die "full-stack run produced no reply"
     info "full-stack smoke OK"

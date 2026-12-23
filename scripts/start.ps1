@@ -2,8 +2,8 @@
 <#
 .SYNOPSIS
   Portable private AI launcher (Windows).
-  Redirects every writable location to the USB root, starts a local llama-server
-  when a GGUF model is present, and runs aichat.
+  Redirects every writable location to the USB root, starts a local model
+  server (ollama by default, or llama.cpp), and runs aichat.
 #>
 
 $ErrorActionPreference = 'Stop'
@@ -35,16 +35,28 @@ function Quote-Arg([string]$a) {
     return $a
 }
 
+function Find-OllamaExe([string]$Bin) {
+    $cands = @('ollama-dist\ollama.exe', 'ollama-dist\bin\ollama.exe', 'ollama.exe',
+               'ollama-dist\ollama', 'ollama-dist\bin\ollama')
+    foreach ($c in $cands) {
+        $p = Join-Path $Bin $c
+        if (Test-Path -LiteralPath $p) { return $p }
+    }
+    return $null
+}
+
 # ---- user configuration -----------------------------------------------------
 $defaults = @{
-    'PORTABLE_AI_PORT'       = '8765'
-    'PORTABLE_AI_CTX'        = '8192'
-    'PORTABLE_AI_MODEL_NAME' = 'local-model'
-    'PORTABLE_AI_LLAMA_ARGS' = ''
-    'PORTABLE_AI_API_BASE'   = ''
-    'PORTABLE_AI_API_KEY'    = 'local'
-    'PORTABLE_AI_DEBUG'      = '0'
-    'PORTABLE_AI_EPHEMERAL'  = '0'
+    'PORTABLE_AI_BACKEND'      = 'ollama'
+    'PORTABLE_AI_OLLAMA_MODEL' = 'qwen4:35b-a3b-q4_K_M'
+    'PORTABLE_AI_PORT'         = '8765'
+    'PORTABLE_AI_CTX'          = '8192'
+    'PORTABLE_AI_MODEL_NAME'   = 'local-model'
+    'PORTABLE_AI_LLAMA_ARGS'   = ''
+    'PORTABLE_AI_API_BASE'     = ''
+    'PORTABLE_AI_API_KEY'      = 'local'
+    'PORTABLE_AI_DEBUG'        = '0'
+    'PORTABLE_AI_EPHEMERAL'    = '0'
 }
 $cfg = Read-EnvFile (Join-Path $Root 'config\portable.env')
 # environment wins over the file
@@ -58,6 +70,7 @@ $Port = [string]$cfg['PORTABLE_AI_PORT']
 $Ctx = [string]$cfg['PORTABLE_AI_CTX']
 $ModelName = [string]$cfg['PORTABLE_AI_MODEL_NAME']
 $ApiKey = [string]$cfg['PORTABLE_AI_API_KEY']
+$OllamaModel = [string]$cfg['PORTABLE_AI_OLLAMA_MODEL']
 
 if ($env:PORTABLE_AI_PLATFORM) {
     $Platform = $env:PORTABLE_AI_PLATFORM
@@ -71,6 +84,11 @@ $aichat = Join-Path $Bin 'aichat.exe'
 if (-not (Test-Path -LiteralPath $aichat)) {
     Write-Error "aichat.exe not found at $aichat - run scripts\setup.ps1 first"
     exit 1
+}
+
+$Backend = [string]$cfg['PORTABLE_AI_BACKEND']
+if ([string]::IsNullOrEmpty($Backend)) {
+    if (Find-OllamaExe $Bin) { $Backend = 'ollama' } else { $Backend = 'llama' }
 }
 
 # ---- state dirs + hermetic environment --------------------------------------
@@ -96,20 +114,37 @@ $env:AICHAT_LOG_LEVEL = 'off'
 
 # ---- decide: local model or private endpoint --------------------------------
 $ApiBase = [string]$cfg['PORTABLE_AI_API_BASE']
+$UseLocal = ''
 $ModelPath = $env:PORTABLE_AI_MODEL
-$UseLocal = $false
 
 if ([string]::IsNullOrEmpty($ApiBase)) {
-    if (-not $ModelPath) {
-        $m = Get-ChildItem -LiteralPath (Join-Path $Root 'models') -Filter '*.gguf' -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($m) { $ModelPath = $m.FullName }
+    if ($Backend -eq 'ollama') {
+        $ollamaStore = Join-Path $Root 'models\ollama'
+        $ollamaKv = Join-Path $State 'ollama\kv'
+        New-Item -ItemType Directory -Force -Path $ollamaStore, $ollamaKv | Out-Null
+        $env:OLLAMA_HOST = "127.0.0.1:$Port"
+        $env:OLLAMA_MODELS = $ollamaStore
+        $env:OLLAMA_NO_CLOUD = '1'
+        $env:OLLAMA_NOHISTORY = '1'
+        $env:OLLAMA_REMOTES = 'none'
+        $env:OLLAMA_CONTEXT_LENGTH = $Ctx
+        $env:OLLAMA_KV_CACHE_DIR = $ollamaKv
+        if ([string]$cfg['PORTABLE_AI_DEBUG'] -eq '1') { $env:OLLAMA_DEBUG = '1' }
+        $ModelName = $OllamaModel
+        $UseLocal = 'ollama'
+        $ApiBase = "http://127.0.0.1:$Port/v1"
+    } else {
+        if (-not $ModelPath) {
+            $m = Get-ChildItem -LiteralPath (Join-Path $Root 'models') -Filter '*.gguf' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($m) { $ModelPath = $m.FullName }
+        }
+        if (-not $ModelPath) {
+            Write-Error 'no model in models\*.gguf and PORTABLE_AI_API_BASE is empty - run scripts\fetch-model.ps1'
+            exit 1
+        }
+        $UseLocal = 'llama'
+        $ApiBase = "http://127.0.0.1:$Port/v1"
     }
-    if (-not $ModelPath) {
-        Write-Error 'no model in models\*.gguf and PORTABLE_AI_API_BASE is empty - run scripts\fetch-model.ps1'
-        exit 1
-    }
-    $UseLocal = $true
-    $ApiBase = "http://127.0.0.1:$Port/v1"
 }
 
 # ---- render aichat config ---------------------------------------------------
@@ -120,43 +155,79 @@ $cfgOut = Join-Path $State 'aichat\config.yaml'
 
 # ---- start the local model server (optional) --------------------------------
 $proc = $null
-if ($UseLocal) {
-    $llama = Join-Path $Bin 'llama-server.exe'
-    if (-not (Test-Path -LiteralPath $llama)) {
-        Write-Error "llama-server.exe not found at $llama - run scripts\setup.ps1 first"
-        exit 1
-    }
-    $argList = @('-m', $ModelPath, '--alias', $ModelName, '--host', '127.0.0.1',
-                 '--port', $Port, '--ctx-size', $Ctx, '--no-webui')
-    $extra = [string]$cfg['PORTABLE_AI_LLAMA_ARGS']
-    if ($extra) { $argList += ($extra -split '\s+' | Where-Object { $_ -ne '' }) }
-    $argString = ($argList | ForEach-Object { Quote-Arg $_ }) -join ' '
+if ($UseLocal -ne '') {
+    $errLog = Join-Path $State 'tmp\server.err.log'
+    $outLog = Join-Path $State 'tmp\server.out.log'
 
-    $errLog = Join-Path $State 'tmp\llama-server.err.log'
-    $outLog = Join-Path $State 'tmp\llama-server.out.log'
-    Write-Host "starting llama-server on 127.0.0.1:$Port (model: $(Split-Path -Leaf $ModelPath)) ..."
-    $proc = Start-Process -FilePath $llama -ArgumentList $argString -WindowStyle Hidden -PassThru `
-                          -RedirectStandardError $errLog -RedirectStandardOutput $outLog
+    if ($UseLocal -eq 'ollama') {
+        $ollama = Find-OllamaExe $Bin
+        if (-not $ollama) {
+            Write-Error "ollama not found in $Bin - run scripts\setup.ps1 first"
+            exit 1
+        }
+        Write-Host "starting ollama on 127.0.0.1:$Port (model: $OllamaModel) ..."
+        $proc = Start-Process -FilePath $ollama -ArgumentList 'serve' -WindowStyle Hidden -PassThru `
+                              -RedirectStandardError $errLog -RedirectStandardOutput $outLog
 
-    $ready = $false
-    for ($i = 0; $i -lt 240; $i++) {
-        if ($proc.HasExited) { Write-Error 'llama-server exited before becoming ready'; exit 1 }
-        try {
-            $r = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 2
-            if ($r.StatusCode -eq 200) { $ready = $true; break }
-        } catch { }
-        Start-Sleep -Milliseconds 500
-    }
-    if (-not $ready) {
-        if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
-        Write-Error 'llama-server did not become ready within 120 s'
-        exit 1
+        $ready = $false
+        $tags = ''
+        for ($i = 0; $i -lt 240; $i++) {
+            if ($proc.HasExited) { Write-Error 'ollama exited before becoming ready'; exit 1 }
+            try {
+                $r = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$Port/api/tags" -TimeoutSec 2
+                if ($r.StatusCode -eq 200) { $tags = $r.Content; $ready = $true; break }
+            } catch { }
+            Start-Sleep -Milliseconds 500
+        }
+        if (-not $ready) {
+            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+            Write-Error 'ollama did not become ready within 120 s'
+            exit 1
+        }
+        if ($tags -notlike "*`"$OllamaModel`"*") {
+            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+            Write-Error "ollama model '$OllamaModel' is not in the store - run scripts\fetch-model.ps1 $OllamaModel"
+            exit 1
+        }
+    } else {
+        $llama = Join-Path $Bin 'llama-server.exe'
+        if (-not (Test-Path -LiteralPath $llama)) {
+            Write-Error "llama-server.exe not found at $llama - run scripts\setup.ps1 -Backend llama"
+            exit 1
+        }
+        $argList = @('-m', $ModelPath, '--alias', $ModelName, '--host', '127.0.0.1',
+                     '--port', $Port, '--ctx-size', $Ctx, '--no-webui')
+        $extra = [string]$cfg['PORTABLE_AI_LLAMA_ARGS']
+        if ($extra) { $argList += ($extra -split '\s+' | Where-Object { $_ -ne '' }) }
+        $argString = ($argList | ForEach-Object { Quote-Arg $_ }) -join ' '
+
+        Write-Host "starting llama-server on 127.0.0.1:$Port (model: $(Split-Path -Leaf $ModelPath)) ..."
+        $proc = Start-Process -FilePath $llama -ArgumentList $argString -WindowStyle Hidden -PassThru `
+                              -RedirectStandardError $errLog -RedirectStandardOutput $outLog
+
+        $ready = $false
+        for ($i = 0; $i -lt 240; $i++) {
+            if ($proc.HasExited) { Write-Error 'llama-server exited before becoming ready'; exit 1 }
+            try {
+                $r = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 2
+                if ($r.StatusCode -eq 200) { $ready = $true; break }
+            } catch { }
+            Start-Sleep -Milliseconds 500
+        }
+        if (-not $ready) {
+            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+            Write-Error 'llama-server did not become ready within 120 s'
+            exit 1
+        }
     }
 }
 
-if ($UseLocal) {
+if ($UseLocal -eq 'ollama') {
     Write-Host ''
-    Write-Host "  portable-ai  |  local model  |  127.0.0.1:$Port  |  ctx $Ctx"
+    Write-Host "  portable-ai  |  ollama  |  127.0.0.1:$Port  |  model $OllamaModel"
+} elseif ($UseLocal -eq 'llama') {
+    Write-Host ''
+    Write-Host "  portable-ai  |  llama.cpp  |  127.0.0.1:$Port  |  ctx $Ctx"
 } else {
     Write-Host ''
     Write-Host "  portable-ai  |  private endpoint  |  $ApiBase"

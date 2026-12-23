@@ -14,11 +14,11 @@
 |---|---|---|
 | 不写 session | `save_session: false` + `AICHAT_SAVE_SESSION=false` | `tests/smoke.sh` 断言配置目录只剩 `config.yaml` |
 | 不写对话日志 / message 文件 | `save: false` + `AICHAT_LOG_LEVEL=off` | 同上 |
-| 不把 prompt 写到磁盘 | llama-server 默认只写 stderr，不写文件；从不启用 `--log-prompts-dir` | `strace` 检查（见下） |
+| 不把 prompt 写到磁盘 | llama-server 默认只写 stderr；ollama 从不设 `OLLAMA_DEBUG_LOG_REQUESTS`；从不启用 `--log-prompts-dir` | `strace` 检查（见下） |
 | 不写宿主目录 | `HOME` / `XDG_*` / `TMPDIR` / `HISTFILE` 全部指回 U 盘 | 同上 |
-| 不联网 | llama-server 绑 `127.0.0.1`；aichat 只连 `127.0.0.1`；`PORTABLE_AI_JAIL=1` 直接 netns 隔离 | `strace -e trace=network`；或开 jail 后 `curl` 外网应失败 |
-| 不遥测 | aichat 无遥测、不自动更新；llama.cpp 无遥测 | 源码 / `strace -e trace=connect` |
-| 进程退出清理 | trap 杀 llama-server；清 `state/tmp` | `ls state/tmp` 为空 |
+| 不联网 | 两个后端都绑 `127.0.0.1`；aichat 只连 `127.0.0.1`；Ollama 用 `OLLAMA_NO_CLOUD=1` + `OLLAMA_REMOTES=none` 关掉 ollama.com 的模型推荐/云模型；`PORTABLE_AI_JAIL=1` 直接 netns 隔离 | `strace -e trace=connect`；或开 jail 后 `curl` 外网应失败 |
+| 不遥测 | aichat 无遥测、不自动更新；llama.cpp 无遥测；Ollama 的云端/推荐已关（`OLLAMA_NO_CLOUD=1`） | 源码 / `strace -e trace=connect`（实测 0 条非 loopback） |
+| 进程退出清理 | trap 杀 server；清 `state/tmp` | `ls state/tmp` 为空 |
 
 ## 我们不保证（宿主操作系统层面）
 
@@ -46,8 +46,10 @@ strace -f -e trace=openat,creat,unlink,rename -o /tmp/trace.log \
 
 grep -E 'O_WRONLY|O_RDWR|O_CREAT' /tmp/trace.log \
   | grep -v "$PWD" \
-  | grep -vE '/dev/(null|tty|urandom|random|ptmx)|/proc/|/sys/|ENOENT'
+  | grep -vE '/dev/(null|tty|urandom|random|ptmx|dri|udmabuf)|/proc/|/sys/|ENOENT'
 ```
+
+> Ollama 后端会以读写方式打开 `/dev/dri/*`、`/dev/udmabuf`（GPU 设备节点，不是磁盘写入），过滤掉即可。
 
 理想结果：没有任何指向宿主可写路径的 `openat(... O_CREAT ...)`。
 
@@ -73,7 +75,7 @@ PORTABLE_AI_JAIL=1 ./scripts/start.sh "ping"
 
 ```sh
 ./scripts/start.sh "hi" >/dev/null
-find state -type f          # 应只有 state/aichat/config.yaml（+ 你开 debug 时的 llama 日志）
+find state -type f          # 应只有 state/aichat/config.yaml（+ state/home/.ollama 的密钥；+ debug 日志）
 ls state/tmp               # 空
 ```
 

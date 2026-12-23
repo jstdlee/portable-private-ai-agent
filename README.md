@@ -2,12 +2,12 @@
 
 一个能塞进 U 盘、即插即用、完全离线、几乎不留痕的私有 AI 对话环境。
 
-- **离线** — 模型（GGUF）和推理引擎（llama.cpp）都在 U 盘上，运行时只走 `127.0.0.1`。
+- **离线** — 模型和推理引擎（默认 [Ollama](https://ollama.com)，可选 llama.cpp）都在 U 盘上，运行时只走 `127.0.0.1`。
 - **便携** — 零安装；配置、缓存、临时文件全部重定向回 U 盘自己的 `state/`，拔下来就走。
 - **私密** — 不写 session、不写对话日志、不落 message 文件、没有遥测。
 - **跨平台** — Linux / macOS / Windows，各有启动器和一键下载脚本。
 
-> 对话壳 [aichat](https://github.com/sigoden/aichat)（Rust 单文件 CLI）+ 本地推理 [llama.cpp](https://github.com/ggml-org/llama.cpp) 的 `llama-server`（OpenAI 兼容 API）。
+> 对话壳 [aichat](https://github.com/sigoden/aichat)（Rust 单文件 CLI）+ 本地推理后端：默认 **Ollama**（`PORTABLE_AI_BACKEND=ollama`），可选 **llama.cpp** 的 `llama-server`（`=llama`）。两者都暴露 OpenAI 兼容 API。
 
 ---
 
@@ -20,21 +20,26 @@
 git clone https://github.com/<you>/portable-private-ai-agent
 cd portable-private-ai-agent
 
-# 2) 下载当前平台的 aichat + llama.cpp（约 30 MB，一次性）
+# 2) 下载当前平台的 aichat + ollama（约 1.7 GB，一次性）
 ./scripts/setup.sh
 
-# 3) 下模型（默认推荐 Qwen3.5-4B Q4_K_M，2.7 GB）
-./scripts/fetch-model.sh qwen3.5-4b
+# 3) 下模型：Qwen4 35B-A3B（MoE，3B 激活）Q4_K_M，37 GB
+./scripts/fetch-model.sh qwen4:35b-a3b-q4_K_M
 
 # 4) 开聊
 ./scripts/start.sh
 ```
 
+> 先用小模型验证一下管道？`./scripts/fetch-model.sh qwen3:0.6b`（0.5 GB），
+> 然后 `PORTABLE_AI_OLLAMA_MODEL=qwen3:0.6b ./scripts/start.sh`。
+>
+> 想用 llama.cpp 后端：`./scripts/setup.sh --backend llama`，再 `./scripts/fetch-model.sh qwen3.5-4b`（GGUF，2.7 GB），并在 `config/portable.env` 里设 `PORTABLE_AI_BACKEND=llama`。
+
 ### Windows
 
 ```powershell
 .\scripts\setup.ps1
-.\scripts\fetch-model.ps1 qwen3.5-4b
+.\scripts\fetch-model.ps1 qwen4:35b-a3b-q4_K_M
 .\scripts\start.bat
 ```
 
@@ -52,9 +57,9 @@ cd portable-private-ai-agent
 ```
 portable-private-ai-agent/          # ← 整个 U 盘就这一份目录
 ├── scripts/        start.*  setup.*  fetch-model.*  doctor.sh
-├── config/         aichat.yaml  portable.env  models.txt
-├── bin/<platform>/ aichat  llama-server …        （下载得到，git 忽略）
-├── models/         *.gguf                        （下载得到，git 忽略）
+├── config/         aichat.yaml  portable.env  models.txt  ollama-models.txt
+├── bin/<platform>/ aichat  ollama -> ollama-dist/…  (llama-server)  （下载得到，git 忽略）
+├── models/         *.gguf  ollama/               （下载得到，git 忽略）
 ├── state/          运行时状态，全部落在这里      （git 忽略）
 │   ├── aichat/       每次启动渲染的 config.yaml（唯一的常驻文件）
 │   ├── tmp/          退出时清空
@@ -83,56 +88,80 @@ portable-private-ai-agent/          # ← 整个 U 盘就这一份目录
 | bash/zsh 历史 | `~/.bash_history`、`~/.zsh_history` | `HISTFILE=/dev/null` |
 | HOME / XDG 各目录 | `~/`、`~/.config`、`~/.cache` … | `state/home`、`state/xdg/*` |
 | `TMPDIR` / `TEMP` / `TMP` | `/tmp`、`%TEMP%` | `state/tmp`（退出时清空） |
-| llama-server 日志 | stderr | `/dev/null`（`PORTABLE_AI_DEBUG=1` 才写 `state/llama-server.log`） |
+| Ollama 模型存储 | `~/.ollama/models` | `OLLAMA_MODELS=models/ollama` |
+| Ollama 身份密钥 | `~/.ollama/id_ed25519` | `HOME=state/home` → `state/home/.ollama/` |
+| Ollama KV 缓存 | 系统缓存目录 | `OLLAMA_KV_CACHE_DIR=state/ollama/kv` |
+| Ollama 日志 | stderr | `/dev/null`（`PORTABLE_AI_DEBUG=1` 才写 `state/server.log`） |
+| Ollama 云端/推荐/远程 | `ollama.com` | `OLLAMA_NO_CLOUD=1`、`OLLAMA_REMOTES=none` 关闭 |
+| Ollama readline 历史 | 历史文件 | **永不写**：`OLLAMA_NOHISTORY=1` |
+| llama-server 日志 | stderr | `/dev/null`（`PORTABLE_AI_DEBUG=1` 才写 `state/server.log`） |
 
 另外：
 
 - aichat 没有遥测，也不自动检查更新（`--sync-models` 是手动命令）。
-- llama-server 只绑 `127.0.0.1`，并且默认 `--no-webui`。
-- llama.cpp 的 prompt 落盘开关（`--log-prompts-dir`）我们从不启用。
+- llama-server 只绑 `127.0.0.1`，并且默认 `--no-webui`；prompt 落盘开关（`--log-prompts-dir`）我们从不启用。
+- Ollama 只绑 `127.0.0.1`，`OLLAMA_DEBUG_LOG_REQUESTS`（把请求体写文件）从不开启。默认它会连 ollama.com 做模型推荐/云模型——我们用 `OLLAMA_NO_CLOUD=1` + `OLLAMA_REMOTES=none` 关掉，strace 实测启动后无外连。
 - 想用操作系统级别的证明？`PORTABLE_AI_JAIL=1 ./scripts/start.sh` 会在 Linux 的 user+net namespace 里跑，只有 loopback 可用——物理断网。
 
 ---
 
-## 两种运行模式
+## 两个本地后端 + 一种远端模式
 
-1. **本地离线（默认）**：`models/*.gguf` 存在 → 启动 `llama-server --host 127.0.0.1 --port 8765`，aichat 通过 OpenAI 兼容接口连它。全程无网络。
+| `PORTABLE_AI_BACKEND` | 本地引擎 | 模型 |
+|---|---|---|
+| `ollama`（默认） | `ollama serve` @ `127.0.0.1:8765` | ollama tag → `models/ollama/` |
+| `llama` | `llama-server` @ `127.0.0.1:8765` | `models/*.gguf` |
+
+1. **本地离线（默认）**：启动本地 server，aichat 通过 OpenAI 兼容接口连它。全程无网络。
 2. **私有端点**：在 `config/portable.env` 里设 `PORTABLE_AI_API_BASE=https://…/v1`（和 `PORTABLE_AI_API_KEY`）→ 不启本地模型，aichat 直连你的私有端点。
 
-> 两者都设时以 `PORTABLE_AI_API_BASE` 为准（不启本地模型）。
+> `PORTABLE_AI_API_BASE` 设了就以它为准（不启本地模型）。
 
 ## 开关：`config/portable.env`
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `PORTABLE_AI_PORT` | `8765` | llama-server 端口 |
-| `PORTABLE_AI_CTX` | `8192` | 上下文长度 |
-| `PORTABLE_AI_MODEL_NAME` | `local-model` | 模型别名（llama-server `--alias`） |
+| `PORTABLE_AI_BACKEND` | `ollama` | `ollama` 或 `llama` |
+| `PORTABLE_AI_OLLAMA_MODEL` | `qwen4:35b-a3b-q4_K_M` | ollama 后端用的 tag |
+| `PORTABLE_AI_PORT` | `8765` | 本地 server 端口 |
+| `PORTABLE_AI_CTX` | `8192` | 上下文长度（ollama：`OLLAMA_CONTEXT_LENGTH`） |
+| `PORTABLE_AI_MODEL_NAME` | `local-model` | 模型别名（llama 后端 `--alias`） |
 | `PORTABLE_AI_LLAMA_ARGS` | 空 | 追加给 llama-server 的参数，如 `--n-gpu-layers 99` |
 | `PORTABLE_AI_API_BASE` | 空 | 非空则改用私有端点 |
 | `PORTABLE_AI_API_KEY` | `local` | 私有端点的 key |
-| `PORTABLE_AI_DEBUG` | `0` | `1` 时保留 `state/llama-server.log` |
+| `PORTABLE_AI_DEBUG` | `0` | `1` 时保留 `state/server.log`（ollama 同时开 `OLLAMA_DEBUG=1`） |
 | `PORTABLE_AI_EPHEMERAL` | `0` | `1` 时退出后清掉 `state/aichat`、`state/home`、`state/xdg` |
 | `PORTABLE_AI_JAIL` | `0` | Linux：`1` 时用 `unshare -rn` 网络隔离（只留 loopback） |
 
-`PORTABLE_AI_MODEL=/path/to/x.gguf` 可以手动指定模型文件（`models/` 里有多个时默认取第一个）。
+`PORTABLE_AI_MODEL=/path/to/x.gguf` 可以手动指定 llama 后端的模型文件（`models/` 里有多个时默认取第一个）。
+任何变量都可以用环境变量当场覆盖，例如 `PORTABLE_AI_OLLAMA_MODEL=qwen3:0.6b ./scripts/start.sh`。
 
 ---
 
 ## 模型预设
 
-`config/models.txt` 里带 URL 的预设，`./scripts/fetch-model.sh --list` 可看：
+`./scripts/fetch-model.sh --list` 看全部预设。
+
+**Ollama tags（默认后端，`config/ollama-models.txt`）**
+
+| tag | 大小 | 备注 |
+|---|---|---|
+| `qwen4:35b-a3b-q4_K_M` | 37 GB | 默认 —— Qwen4 35B MoE（3B 激活），Q4_K_M，需 ~40 GB 空间 + 32 GB 内存 |
+| `qwen4:35b-a3b` | 37 GB | 同上（frontier 默认 tag） |
+| `qwen3:0.6b` | 0.5 GB | 小模型，用来验证 ollama 管道 |
+
+**GGUF 预设（`backend=llama`，`config/models.txt`）**
 
 | 预设 | 大小 | 备注 |
 |---|---|---|
 | `tiny` | 19 MB | 冒烟测试用，输出是乱码，别当真 |
-| `qwen3.5-4b` | 2.7 GB | 默认推荐，8 GB 内存可跑 |
-| `qwen3.5-9b` | 5.7 GB | 更好，建议 16 GB 内存 |
+| `qwen3.5-4b` | 2.7 GB | 8 GB 内存可跑 |
+| `qwen3.5-9b` | 5.7 GB | 建议 16 GB 内存 |
 | `qwen3.8-27b` | 16.6 GB | 需要 24 GB 内存 |
 
 也可以直接喂任意 GGUF URL：`./scripts/fetch-model.sh https://…/model.gguf`。
 
-U 盘读速很重要：**USB 3.0 起步**。USB 2.0 加载 2.7 GB 模型会等到怀疑人生。
+U 盘读速很重要：**USB 3.0 起步**。
 
 ---
 
@@ -141,15 +170,19 @@ U 盘读速很重要：**USB 3.0 起步**。USB 2.0 加载 2.7 GB 模型会等�
 ```sh
 ./scripts/doctor.sh          # 检查二进制 / 模型 / 配置是否齐全
 ./tests/smoke.sh             # mock OpenAI 服务，验证配置模板 + 不落任何文件
-SMOKE_FULL=1 ./tests/smoke.sh   # 有模型时，把整条链路（llama-server → aichat）跑一遍
+PORTABLE_AI_OLLAMA_MODEL=qwen3:0.6b SMOKE_FULL=1 ./tests/smoke.sh   # 整条链路（ollama → aichat）跑一遍
 ```
 
-想亲眼确认「不写宿主盘」：
+想亲眼确认「不写宿主盘、不连外网」：
 
 ```sh
-strace -f -e trace=openat -o /tmp/trace.log ./scripts/start.sh "hi"
-grep -E 'O_WRONLY|O_RDWR|O_CREAT' /tmp/trace.log | grep -v "$PWD"
+strace -f -e trace=openat,connect -o /tmp/trace.log ./scripts/start.sh "hi"
+grep -E 'O_WRONLY|O_RDWR|O_CREAT' /tmp/trace.log | grep -v "$PWD" \
+  | grep -vE '/dev/(null|tty|urandom|random|ptmx|dri|udmabuf)|/proc/|/sys/'
+grep 'connect(' /tmp/trace.log | grep 'AF_INET' | grep -v '127\.0\.0\.1'
 ```
+
+后一条命令应该**没有输出**（没有非 loopback 连接）。
 
 ## 安全边界（一句话版）
 
@@ -164,7 +197,7 @@ U 盘本身记得加密（LUKS / VeraCrypt）：`state/aichat/config.yaml` 在�
 
 ## 更新上游
 
-改 `versions.env` 里的 `AICHAT_VERSION` / `LLAMA_CPP_TAG`，然后：
+改 `versions.env` 里的 `AICHAT_VERSION` / `OLLAMA_VERSION` / `LLAMA_CPP_TAG`，然后：
 
 ```sh
 ./scripts/setup.sh --force
@@ -178,5 +211,5 @@ U 盘本身记得加密（LUKS / VeraCrypt）：`state/aichat/config.yaml` 在�
 
 ## 致谢 / License
 
-基于 [aichat](https://github.com/sigoden/aichat)（MIT/Apache-2.0）和 [llama.cpp](https://github.com/ggml-org/llama.cpp)（MIT）。
+基于 [aichat](https://github.com/sigoden/aichat)（MIT/Apache-2.0）、[Ollama](https://github.com/ollama/ollama)（MIT）和 [llama.cpp](https://github.com/ggml-org/llama.cpp)（MIT）。
 本仓库代码为 MIT License。

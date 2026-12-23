@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Portable private AI launcher (Linux / macOS).
-# Redirects every writable location to the USB root, starts a local
-# llama-server when a GGUF model is present, and runs aichat.
+# Redirects every writable location to the USB root, starts a local model
+# server (ollama by default, or llama.cpp), and runs aichat.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,6 +20,8 @@ DEBUG="${PORTABLE_AI_DEBUG:-0}"
 EPHEMERAL="${PORTABLE_AI_EPHEMERAL:-0}"
 JAIL="${PORTABLE_AI_JAIL:-0}"
 LLAMA_ARGS="${PORTABLE_AI_LLAMA_ARGS:-}"
+BACKEND="${PORTABLE_AI_BACKEND:-}"
+OLLAMA_MODEL="${PORTABLE_AI_OLLAMA_MODEL:-qwen4:35b-a3b-q4_K_M}"
 
 case "$CTX" in
     ''|*[!0-9]*) die "PORTABLE_AI_CTX must be a number (got '$CTX')" ;;
@@ -59,20 +61,39 @@ export AICHAT_SAVE_SESSION=false
 export AICHAT_SAVE_SHELL_HISTORY=false
 export AICHAT_LOG_LEVEL=off
 
+# ---- pick backend ------------------------------------------------------------
+if [ -z "$BACKEND" ]; then
+    if find_ollama_bin "$BIN" >/dev/null 2>&1; then BACKEND=ollama; else BACKEND=llama; fi
+fi
+
 # ---- decide: local model or private endpoint --------------------------------
 API_BASE="${PORTABLE_AI_API_BASE:-}"
-MODEL_PATH="${PORTABLE_AI_MODEL:-}"
 USE_LOCAL=0
 
-if [ -z "$API_BASE" ]; then
-    if [ -z "$MODEL_PATH" ]; then
-        for f in "$ROOT"/models/*.gguf; do
-            if [ -f "$f" ]; then MODEL_PATH="$f"; break; fi
-        done
-    fi
+if [ -n "$API_BASE" ]; then
+    : # private endpoint mode — no local model server
+elif [ "$BACKEND" = ollama ]; then
+    OLLAMA_STORE="$ROOT/models/ollama"
+    mkdir -p "$OLLAMA_STORE" "$STATE/ollama"
+    export OLLAMA_HOST="127.0.0.1:$PORT"
+    export OLLAMA_MODELS="$OLLAMA_STORE"
+    export OLLAMA_NO_CLOUD=1      # no ollama.com cloud / recommendations
+    export OLLAMA_NOHISTORY=1     # no readline history file
+    export OLLAMA_REMOTES=none    # no remote model hosts allowed
+    export OLLAMA_CONTEXT_LENGTH="$CTX"
+    export OLLAMA_KV_CACHE_DIR="$STATE/ollama/kv"
+    [ "$DEBUG" = 1 ] && export OLLAMA_DEBUG=1
+    MODEL_NAME="$OLLAMA_MODEL"
+    API_BASE="http://127.0.0.1:$PORT/v1"
+    USE_LOCAL=1
+else
+    MODEL_PATH="${PORTABLE_AI_MODEL:-}"
+    for f in "$ROOT"/models/*.gguf; do
+        if [ -z "$MODEL_PATH" ] && [ -f "$f" ]; then MODEL_PATH="$f"; break; fi
+    done
     [ -n "$MODEL_PATH" ] || die "no model in models/*.gguf and PORTABLE_AI_API_BASE is empty — run scripts/fetch-model.sh"
     [ -f "$MODEL_PATH" ] || die "model file not found: $MODEL_PATH"
-    USE_LOCAL=1
+    USE_LOCAL=2
     API_BASE="http://127.0.0.1:$PORT/v1"
 fi
 
@@ -88,12 +109,12 @@ sed -e "s|@API_BASE@|$esc_api|g" \
 chmod 600 "$STATE/aichat/config.yaml" 2>/dev/null || true
 
 # ---- cleanup ----------------------------------------------------------------
-LLAMA_PID=""
+SERVER_PID=""
 cleanup() {
     local rc=$?
-    if [ -n "$LLAMA_PID" ] && kill -0 "$LLAMA_PID" 2>/dev/null; then
-        kill "$LLAMA_PID" 2>/dev/null || true
-        wait "$LLAMA_PID" 2>/dev/null || true
+    if [ -n "$SERVER_PID" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
+        kill "$SERVER_PID" 2>/dev/null || true
+        wait "$SERVER_PID" 2>/dev/null || true
     fi
     if [ -d "$STATE/tmp" ]; then
         find "$STATE/tmp" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
@@ -107,40 +128,69 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 # ---- optional: start the local model server ---------------------------------
-if [ "$USE_LOCAL" = 1 ]; then
-    [ -x "$BIN/llama-server" ] || die "llama-server not found at $BIN/llama-server — run scripts/setup.sh"
-
+if [ "$USE_LOCAL" != 0 ]; then
     LOG_TARGET=/dev/null
-    [ "$DEBUG" = 1 ] && LOG_TARGET="$STATE/llama-server.log"
+    [ "$DEBUG" = 1 ] && LOG_TARGET="$STATE/server.log"
 
-    # shellcheck disable=SC2086
-    "$BIN/llama-server" -m "$MODEL_PATH" \
-        --alias "$MODEL_NAME" \
-        --host 127.0.0.1 --port "$PORT" \
-        --ctx-size "$CTX" \
-        --no-webui $LLAMA_ARGS \
-        >"$LOG_TARGET" 2>&1 &
-    LLAMA_PID=$!
+    if [ "$BACKEND" = ollama ]; then
+        OLLAMA_BIN="$(find_ollama_bin "$BIN")" || die "ollama not found in $BIN — run scripts/setup.sh"
+        "$OLLAMA_BIN" serve >"$LOG_TARGET" 2>&1 &
+        SERVER_PID=$!
 
-    info "starting llama-server on 127.0.0.1:$PORT (model: $(basename "$MODEL_PATH")) ..."
-    ready=0
-    for _ in $(seq 1 240); do
-        if ! kill -0 "$LLAMA_PID" 2>/dev/null; then
-            [ "$DEBUG" = 1 ] && tail -n 30 "$STATE/llama-server.log" >&2 || true
-            die "llama-server exited before becoming ready"
-        fi
-        if command -v curl >/dev/null 2>&1; then
-            if curl -fsS "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then ready=1; break; fi
-        else
-            if (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then ready=1; break; fi
-        fi
-        sleep 0.5
-    done
-    [ "$ready" = 1 ] || die "llama-server did not become ready within 120 s"
+        info "starting ollama on 127.0.0.1:$PORT (model: $OLLAMA_MODEL) ..."
+        ready=0
+        for _ in $(seq 1 240); do
+            if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+                [ "$DEBUG" = 1 ] && tail -n 30 "$STATE/server.log" >&2 || true
+                die "ollama exited before becoming ready"
+            fi
+            if command -v curl >/dev/null 2>&1 \
+               && curl -fsS "http://127.0.0.1:$PORT/api/tags" >/dev/null 2>&1; then
+                ready=1; break
+            fi
+            sleep 0.5
+        done
+        [ "$ready" = 1 ] || die "ollama did not become ready within 120 s"
+
+        tags="$(curl -fsS "http://127.0.0.1:$PORT/api/tags" 2>/dev/null || true)"
+        case "$tags" in
+            *"\"$OLLAMA_MODEL\""*) ;;
+            *) die "ollama model '$OLLAMA_MODEL' is not in the store — run ./scripts/fetch-model.sh '$OLLAMA_MODEL'" ;;
+        esac
+    else
+        [ -x "$BIN/llama-server" ] || die "llama-server not found at $BIN/llama-server — run scripts/setup.sh --backend llama"
+
+        # shellcheck disable=SC2086
+        "$BIN/llama-server" -m "$MODEL_PATH" \
+            --alias "$MODEL_NAME" \
+            --host 127.0.0.1 --port "$PORT" \
+            --ctx-size "$CTX" \
+            --no-webui $LLAMA_ARGS \
+            >"$LOG_TARGET" 2>&1 &
+        SERVER_PID=$!
+
+        info "starting llama-server on 127.0.0.1:$PORT (model: $(basename "$MODEL_PATH")) ..."
+        ready=0
+        for _ in $(seq 1 240); do
+            if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+                [ "$DEBUG" = 1 ] && tail -n 30 "$STATE/server.log" >&2 || true
+                die "llama-server exited before becoming ready"
+            fi
+            if command -v curl >/dev/null 2>&1; then
+                if curl -fsS "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then ready=1; break; fi
+            else
+                if (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then ready=1; break; fi
+            fi
+            sleep 0.5
+        done
+        [ "$ready" = 1 ] || die "llama-server did not become ready within 120 s"
+    fi
 fi
 
 if [ "$USE_LOCAL" = 1 ]; then
-    printf '\n  portable-ai  |  local model  |  127.0.0.1:%s  |  ctx %s\n' "$PORT" "$CTX"
+    printf '\n  portable-ai  |  ollama  |  127.0.0.1:%s  |  model %s\n' "$PORT" "$OLLAMA_MODEL"
+elif [ "$USE_LOCAL" = 2 ]; then
+    printf '\n  portable-ai  |  llama.cpp  |  127.0.0.1:%s  |  ctx %s\n' "$PORT" "$CTX"
 else
     printf '\n  portable-ai  |  private endpoint  |  %s\n' "$API_BASE"
 fi

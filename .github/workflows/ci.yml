@@ -7,10 +7,14 @@ on:
 jobs:
   linux-smoke:
     runs-on: ubuntu-latest
+    env:
+      # CI exercises the light llama.cpp backend (30 MB); the ollama backend
+      # downloads ~1.7 GB and is covered by the manual smoke in the README.
+      PORTABLE_AI_BACKEND: llama
     steps:
       - uses: actions/checkout@v4
       - name: Download aichat + llama.cpp (linux-x64)
-        run: ./scripts/setup.sh --platform linux-x64
+        run: ./scripts/setup.sh --platform linux-x64 --backend llama
       - name: Doctor
         run: ./scripts/doctor.sh
       - name: Smoke test (config template + no-write guarantee)

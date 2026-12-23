@@ -49,6 +49,45 @@ llama_asset() {
     esac
 }
 
+# ollama release asset name for a platform tag (needs OLLAMA_VERSION).
+ollama_asset() {
+    case "$1" in
+        linux-x64) echo "ollama-linux-amd64.tar.zst" ;;
+        linux-arm64) echo "ollama-linux-arm64.tar.zst" ;;
+        macos-arm64|macos-x64) echo "ollama-darwin.tgz" ;;
+        windows-x64) echo "ollama-windows-amd64.zip" ;;
+        windows-arm64) echo "ollama-windows-arm64.zip" ;;
+        *) return 1 ;;
+    esac
+}
+
+# find_ollama_bin <bin-dir> — print the ollama executable path, if installed.
+find_ollama_bin() {
+    local bin="$1" c
+    for c in "$bin/ollama" "$bin/ollama-dist/ollama" "$bin/ollama-dist/bin/ollama" \
+             "$bin/ollama-dist/ollama.exe" "$bin/ollama-dist/bin/ollama.exe"; do
+        if [ -x "$c" ]; then printf '%s' "$c"; return 0; fi
+    done
+    return 1
+}
+
+# env_file_get <file> <key> [default] — print one value from a KEY=VALUE file.
+env_file_get() {
+    local file="$1" key="$2" def="${3:-}" line k v
+    if [ -f "$file" ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+            case "$line" in ''|'#'*) continue ;; esac
+            case "$line" in *=*) ;; *) continue ;; esac
+            k="$(printf '%s' "${line%%=*}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            [ "$k" = "$key" ] || continue
+            v="$(printf '%s' "${line#*=}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            printf '%s' "$v"
+            return 0
+        done < "$file"
+    fi
+    printf '%s' "$def"
+}
+
 # Escape a value so it is safe inside a sed s|...|...| replacement.
 sed_escape() {
     printf '%s' "$1" | sed -e 's/[&|\\]/\\&/g'

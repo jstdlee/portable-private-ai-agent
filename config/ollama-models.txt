@@ -1,0 +1,5 @@
+# Ollama tags for the ollama backend (fetch with: scripts/fetch-model.sh <tag>)
+# format: tag|size|note
+qwen4:35b-a3b-q4_K_M|37 GB|default - Qwen4 35B MoE (3B active), Q4_K_M; needs ~40 GB free disk + 32 GB RAM
+qwen4:35b-a3b|37 GB|same weights as qwen4:35b-a3b-q4_K_M (frontier default tag)
+qwen3:0.6b|0.5 GB|tiny - use it to smoke-test the ollama pipe
