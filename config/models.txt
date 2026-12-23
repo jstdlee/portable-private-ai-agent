@@ -1,0 +1,7 @@
+# GGUF model presets for scripts/fetch-model.sh
+# format: name|url|size|note
+# (you can also pass any GGUF URL directly, no need to add it here)
+tiny|https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories15M-q4_0.gguf|19 MB|smoke test only - output is gibberish
+qwen3.5-4b|https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf|2.7 GB|default; runs on 8 GB RAM
+qwen3.5-9b|https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf|5.7 GB|better; 16 GB RAM
+qwen3.8-27b|https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/resolve/main/Qwen3.8-27B-UD-Q4_K_M.gguf|16.6 GB|needs 24 GB RAM

@@ -1,0 +1,6 @@
+.alma-snapshots
+/bin/
+/models/
+/state/
+*.gguf
+.DS_Store

@@ -1,0 +1,182 @@
+# Portable Private AI Agent
+
+一个能塞进 U 盘、即插即用、完全离线、几乎不留痕的私有 AI 对话环境。
+
+- **离线** — 模型（GGUF）和推理引擎（llama.cpp）都在 U 盘上，运行时只走 `127.0.0.1`。
+- **便携** — 零安装；配置、缓存、临时文件全部重定向回 U 盘自己的 `state/`，拔下来就走。
+- **私密** — 不写 session、不写对话日志、不落 message 文件、没有遥测。
+- **跨平台** — Linux / macOS / Windows，各有启动器和一键下载脚本。
+
+> 对话壳 [aichat](https://github.com/sigoden/aichat)（Rust 单文件 CLI）+ 本地推理 [llama.cpp](https://github.com/ggml-org/llama.cpp) 的 `llama-server`（OpenAI 兼容 API）。
+
+---
+
+## Quick start
+
+### Linux / macOS
+
+```sh
+# 1) 把仓库放进 U 盘（或任意目录）
+git clone https://github.com/<you>/portable-private-ai-agent
+cd portable-private-ai-agent
+
+# 2) 下载当前平台的 aichat + llama.cpp（约 30 MB，一次性）
+./scripts/setup.sh
+
+# 3) 下模型（默认推荐 Qwen3.5-4B Q4_K_M，2.7 GB）
+./scripts/fetch-model.sh qwen3.5-4b
+
+# 4) 开聊
+./scripts/start.sh
+```
+
+### Windows
+
+```powershell
+.\scripts\setup.ps1
+.\scripts\fetch-model.ps1 qwen3.5-4b
+.\scripts\start.bat
+```
+
+`start.sh` / `start.bat` 会把后面的参数原样传给 aichat，所以 CMD 模式也能用：
+
+```sh
+./scripts/start.sh "用三句话解释 QUIC"        # 非交互，打印回答后退出
+./scripts/start.sh -f notes.md "总结一下"      # 把文件喂给模型
+```
+
+---
+
+## 目录结构
+
+```
+portable-private-ai-agent/          # ← 整个 U 盘就这一份目录
+├── scripts/        start.*  setup.*  fetch-model.*  doctor.sh
+├── config/         aichat.yaml  portable.env  models.txt
+├── bin/<platform>/ aichat  llama-server …        （下载得到，git 忽略）
+├── models/         *.gguf                        （下载得到，git 忽略）
+├── state/          运行时状态，全部落在这里      （git 忽略）
+│   ├── aichat/       每次启动渲染的 config.yaml（唯一的常驻文件）
+│   ├── tmp/          退出时清空
+│   └── home/ xdg/    被重定向的 HOME / XDG 目录
+├── tests/          smoke.sh  mock_openai.py
+├── docs/           DESIGN.md  THREAT-MODEL.md  AMNESIC.md
+└── versions.env    钉住的上游版本
+```
+
+平台名：`linux-x64`、`linux-arm64`、`macos-arm64`、`macos-x64`、`windows-x64`、`windows-arm64`。
+`./scripts/setup.sh --all-platforms` 可一次把 5 个平台的二进制都拉进 U 盘（macOS x64 没有 llama.cpp 官方包，会跳过）。
+
+---
+
+## 它是怎么做到「不留痕」的
+
+启动器在跑 aichat / llama-server 之前，把宿主环境里一切可能写盘的位置都搬到了 U 盘内：
+
+| 原本会写盘的 | 默认位置 | 被重定向到 |
+|---|---|---|
+| aichat 配置/角色/会话目录 | `~/.config/aichat` | `AICHAT_CONFIG_DIR=state/aichat` |
+| aichat session 文件 | `state/aichat/sessions/*.yaml` | **永不写**：`save_session: false` + `AICHAT_SAVE_SESSION=false` |
+| aichat message 文件 | `messages.md` | **永不写**：`save: false` |
+| aichat 日志 | `aichat.log` | **永不写**：`AICHAT_LOG_LEVEL=off` |
+| aichat `-e` 追加的 shell history | `~/.bash_history` 等 | **永不写**：`AICHAT_SAVE_SHELL_HISTORY=false` |
+| bash/zsh 历史 | `~/.bash_history`、`~/.zsh_history` | `HISTFILE=/dev/null` |
+| HOME / XDG 各目录 | `~/`、`~/.config`、`~/.cache` … | `state/home`、`state/xdg/*` |
+| `TMPDIR` / `TEMP` / `TMP` | `/tmp`、`%TEMP%` | `state/tmp`（退出时清空） |
+| llama-server 日志 | stderr | `/dev/null`（`PORTABLE_AI_DEBUG=1` 才写 `state/llama-server.log`） |
+
+另外：
+
+- aichat 没有遥测，也不自动检查更新（`--sync-models` 是手动命令）。
+- llama-server 只绑 `127.0.0.1`，并且默认 `--no-webui`。
+- llama.cpp 的 prompt 落盘开关（`--log-prompts-dir`）我们从不启用。
+- 想用操作系统级别的证明？`PORTABLE_AI_JAIL=1 ./scripts/start.sh` 会在 Linux 的 user+net namespace 里跑，只有 loopback 可用——物理断网。
+
+---
+
+## 两种运行模式
+
+1. **本地离线（默认）**：`models/*.gguf` 存在 → 启动 `llama-server --host 127.0.0.1 --port 8765`，aichat 通过 OpenAI 兼容接口连它。全程无网络。
+2. **私有端点**：在 `config/portable.env` 里设 `PORTABLE_AI_API_BASE=https://…/v1`（和 `PORTABLE_AI_API_KEY`）→ 不启本地模型，aichat 直连你的私有端点。
+
+> 两者都设时以 `PORTABLE_AI_API_BASE` 为准（不启本地模型）。
+
+## 开关：`config/portable.env`
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `PORTABLE_AI_PORT` | `8765` | llama-server 端口 |
+| `PORTABLE_AI_CTX` | `8192` | 上下文长度 |
+| `PORTABLE_AI_MODEL_NAME` | `local-model` | 模型别名（llama-server `--alias`） |
+| `PORTABLE_AI_LLAMA_ARGS` | 空 | 追加给 llama-server 的参数，如 `--n-gpu-layers 99` |
+| `PORTABLE_AI_API_BASE` | 空 | 非空则改用私有端点 |
+| `PORTABLE_AI_API_KEY` | `local` | 私有端点的 key |
+| `PORTABLE_AI_DEBUG` | `0` | `1` 时保留 `state/llama-server.log` |
+| `PORTABLE_AI_EPHEMERAL` | `0` | `1` 时退出后清掉 `state/aichat`、`state/home`、`state/xdg` |
+| `PORTABLE_AI_JAIL` | `0` | Linux：`1` 时用 `unshare -rn` 网络隔离（只留 loopback） |
+
+`PORTABLE_AI_MODEL=/path/to/x.gguf` 可以手动指定模型文件（`models/` 里有多个时默认取第一个）。
+
+---
+
+## 模型预设
+
+`config/models.txt` 里带 URL 的预设，`./scripts/fetch-model.sh --list` 可看：
+
+| 预设 | 大小 | 备注 |
+|---|---|---|
+| `tiny` | 19 MB | 冒烟测试用，输出是乱码，别当真 |
+| `qwen3.5-4b` | 2.7 GB | 默认推荐，8 GB 内存可跑 |
+| `qwen3.5-9b` | 5.7 GB | 更好，建议 16 GB 内存 |
+| `qwen3.8-27b` | 16.6 GB | 需要 24 GB 内存 |
+
+也可以直接喂任意 GGUF URL：`./scripts/fetch-model.sh https://…/model.gguf`。
+
+U 盘读速很重要：**USB 3.0 起步**。USB 2.0 加载 2.7 GB 模型会等到怀疑人生。
+
+---
+
+## 验证
+
+```sh
+./scripts/doctor.sh          # 检查二进制 / 模型 / 配置是否齐全
+./tests/smoke.sh             # mock OpenAI 服务，验证配置模板 + 不落任何文件
+SMOKE_FULL=1 ./tests/smoke.sh   # 有模型时，把整条链路（llama-server → aichat）跑一遍
+```
+
+想亲眼确认「不写宿主盘」：
+
+```sh
+strace -f -e trace=openat -o /tmp/trace.log ./scripts/start.sh "hi"
+grep -E 'O_WRONLY|O_RDWR|O_CREAT' /tmp/trace.log | grep -v "$PWD"
+```
+
+## 安全边界（一句话版）
+
+应用层零留存是我们能保证的：aichat 的配置、会话、日志、历史都不会离开 U 盘。
+**宿主操作系统自己的痕迹清不掉**：Windows 的 USB 设备历史/注册表、prefetch、事件日志，Linux 的 udev/journal，以及 swap/pagefile 可能把内存里的 prompt 落盘。
+要真正「关机即无痕」，请用 live OS 方案 → [docs/AMNESIC.md](docs/AMNESIC.md)（Tails / Ventoy，带 LUKS 加密持久区）。
+细节与逐项缓解措施 → [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md)。
+
+U 盘本身记得加密（LUKS / VeraCrypt）：`state/aichat/config.yaml` 在私有端点模式下会含 API key。
+
+---
+
+## 更新上游
+
+改 `versions.env` 里的 `AICHAT_VERSION` / `LLAMA_CPP_TAG`，然后：
+
+```sh
+./scripts/setup.sh --force
+```
+
+## 文档
+
+- [docs/DESIGN.md](docs/DESIGN.md) — 组件、数据流、每个重定向的来由
+- [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md) — 保证什么、不保证什么、怎么自查
+- [docs/AMNESIC.md](docs/AMNESIC.md) — Tails / live OS 的「关机即无痕」玩法
+
+## 致谢 / License
+
+基于 [aichat](https://github.com/sigoden/aichat)（MIT/Apache-2.0）和 [llama.cpp](https://github.com/ggml-org/llama.cpp)（MIT）。
+本仓库代码为 MIT License。

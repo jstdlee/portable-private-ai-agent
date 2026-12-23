@@ -1,0 +1,17 @@
+name: smoke
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download aichat + llama.cpp (linux-x64)
+        run: ./scripts/setup.sh --platform linux-x64
+      - name: Doctor
+        run: ./scripts/doctor.sh
+      - name: Smoke test (config template + no-write guarantee)
+        run: ./tests/smoke.sh

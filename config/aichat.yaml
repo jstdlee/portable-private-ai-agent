@@ -1,0 +1,22 @@
+# ---------------------------------------------------------------------------
+# aichat configuration template.
+#
+# scripts/start.sh renders this into state/aichat/config.yaml on every launch,
+# filling in the API base, API key, model name and context size below.
+# Edit THIS file to change aichat settings; the rendered copy is overwritten.
+# ---------------------------------------------------------------------------
+model: local:@MODEL_NAME@
+stream: true
+
+# Privacy: nothing is written to disk.
+save: false            # do not append messages to messages.md
+save_session: false    # never auto-save sessions
+
+clients:
+  - type: openai-compatible
+    name: local
+    api_base: "@API_BASE@"
+    api_key: "@API_KEY@"
+    models:
+      - name: "@MODEL_NAME@"
+        max_input_tokens: @CTX@
