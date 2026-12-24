@@ -17,7 +17,7 @@
 
 ```sh
 # 1) 把仓库放进 U 盘（或任意目录）
-git clone https://github.com/<you>/portable-private-ai-agent
+git clone https://github.com/jstdlee/portable-private-ai-agent
 cd portable-private-ai-agent
 
 # 2) 下载当前平台的 aichat + ollama（约 1.7 GB，一次性）
