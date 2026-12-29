@@ -5,3 +5,4 @@
 /reflections/
 *.gguf
 .DS_Store
+/outputs/
