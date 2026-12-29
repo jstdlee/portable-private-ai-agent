@@ -2,5 +2,6 @@
 /bin/
 /models/
 /state/
+/reflections/
 *.gguf
 .DS_Store

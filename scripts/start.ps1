@@ -108,7 +108,8 @@ $env:XDG_DATA_HOME = Join-Path $State 'xdg\data'
 $env:XDG_CACHE_HOME = Join-Path $State 'xdg\cache'
 $env:XDG_STATE_HOME = Join-Path $State 'xdg\state'
 $env:AICHAT_CONFIG_DIR = Join-Path $State 'aichat'
-$env:AICHAT_SAVE_SESSION = 'false'
+$env:AICHAT_ROLES_DIR = Join-Path $Root 'skills'
+if (-not $env:AICHAT_SAVE_SESSION) { $env:AICHAT_SAVE_SESSION = 'false' }
 $env:AICHAT_SAVE_SHELL_HISTORY = 'false'
 $env:AICHAT_LOG_LEVEL = 'off'
 

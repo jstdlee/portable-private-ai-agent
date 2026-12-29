@@ -56,8 +56,10 @@ cd portable-private-ai-agent
 
 ```
 portable-private-ai-agent/          # ← 整个 U 盘就这一份目录
-├── scripts/        start.*  setup.*  fetch-model.*  doctor.sh
+├── scripts/        start.*  setup.*  fetch-model.*  reflect.sh  doctor.sh
 ├── config/         aichat.yaml  portable.env  models.txt  ollama-models.txt
+├── skills/         4 个内置 role：reflection / grill-me / the-fool / behavior-review
+├── reflections/    reflection 记录（./scripts/reflect.sh 生成，git 忽略）
 ├── bin/<platform>/ aichat  ollama -> ollama-dist/…  (llama-server)  （下载得到，git 忽略）
 ├── models/         *.gguf  ollama/               （下载得到，git 忽略）
 ├── state/          运行时状态，全部落在这里      （git 忽略）
@@ -135,6 +137,33 @@ portable-private-ai-agent/          # ← 整个 U 盘就这一份目录
 
 `PORTABLE_AI_MODEL=/path/to/x.gguf` 可以手动指定 llama 后端的模型文件（`models/` 里有多个时默认取第一个）。
 任何变量都可以用环境变量当场覆盖，例如 `PORTABLE_AI_OLLAMA_MODEL=qwen3:0.6b ./scripts/start.sh`。
+
+---
+
+## 内置 skills（aichat roles）
+
+`skills/` 里是 4 个内置 role（= aichat 的 system prompt）。启动器通过 `AICHAT_ROLES_DIR` 直接指过去，不改 `state/`。
+
+| role | 干什么 | 用法 |
+|---|---|---|
+| `reflection` | 第三人称模式审视：行为 / 脆弱性 / 人格社交 / 家庭亲子 / 财务 / 风险与外部趋势；每个维度都看「个体模型 + 家庭模型」，问卷补信息，产出可对比的 Reflection Record | `./scripts/reflect.sh` |
+| `grill-me` | 设计树 + frontier 回合，拷问你的计划直到共识 | `./scripts/start.sh -r grill-me` |
+| `the-fool` | 唱反调：挖假设 / 站对面 / pre-mortem / 红队 / 审证据 | `./scripts/start.sh -r the-fool` |
+| `behavior-review` | 复盘这场对话里用户的每次纠正 → 五类归类 → 可复用规则 | `./scripts/start.sh -r behavior-review` |
+
+- REPL 里切换：`.role grill-me`（`.role` 单独敲 = 取消）；`./scripts/start.sh --list-roles` 列出全部。
+- 平时对话不带 `-r` 照旧。
+
+### reflection 的记录 & 对比
+
+`./scripts/reflect.sh` = `start.sh -r reflection -s reflect-YYYY-MM-DD`，退出后把会话（aichat 的 session yaml）拷进 `reflections/`：
+
+- 每次一份：`reflections/reflect-YYYY-MM-DD.yaml` —— **有迹可查**（git 忽略，只留在 U 盘）
+- 启动时会提示上一份记录的路径；在 aichat 里 `.file reflections/reflect-<上一次>.yaml` 贴进去，模型逐条核对上次的行动并给出 Δ 分数
+- 结尾输出固定标题的 `Reflection Record` 代码块，方便两次 diff
+- `./scripts/reflect.sh --date 2026-12-20` 可以补记某一天
+
+> 来源标注：`grill-me` 改编自 [mattpocock/skills](https://skills.sh/mattpocock/skills/grilling)（MIT）、`the-fool` 改编自 [jeffallan/claude-skills](https://skills.sh/jeffallan/claude-skills/the-fool)（MIT）、`behavior-review` 改编自 [jwilger/agent-skills](https://skills.sh/jwilger/agent-skills/session-reflection)（CC0）；`reflection` 为本仓库原创。
 
 ---
 

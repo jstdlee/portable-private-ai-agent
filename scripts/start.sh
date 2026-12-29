@@ -57,7 +57,9 @@ export TMP="$STATE/tmp"
 export TEMP="$STATE/tmp"
 export HISTFILE=/dev/null
 export AICHAT_CONFIG_DIR="$STATE/aichat"
-export AICHAT_SAVE_SESSION=false
+export AICHAT_ROLES_DIR="$ROOT/skills"
+: "${AICHAT_SAVE_SESSION:=false}"   # reflect.sh sets true to keep a session record
+export AICHAT_SAVE_SESSION
 export AICHAT_SAVE_SHELL_HISTORY=false
 export AICHAT_LOG_LEVEL=off
 
